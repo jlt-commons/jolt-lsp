@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.6.2 - 2026-12-10
+
+- MCP tool calls are checked against the tool's input schema before they run.
+  A call missing a required argument or passing an undeclared key (such as
+  `new_form` for `new_text`) is refused with `missing` and `unknown` listing
+  the keys, and nothing is read or written. This applies to each op in
+  `jolt_batch` too. `path` and `row` on `jolt_rename` and `path` on
+  `jolt_add_require`, undeclared aliases of `file` and `line`, are no longer
+  accepted.
+- `jolt_replace_form` without `new_text` used to delete the matched form and
+  report success; it is now an error. `new_text: ""` still deletes. The same
+  holds for `replace-form` on the command line without `--new`.
+- `jolt_replace_form` declares `range` (`[line, col, end-line, end-col]`, as
+  `jolt_form` returns it) as an alternative to `old_form`.
+
 ## v0.6.1 - 2026-11-25
 
 - Parsing for syntax repair no longer slows down quadratically with file size:
