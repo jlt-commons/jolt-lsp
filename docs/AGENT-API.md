@@ -43,7 +43,7 @@ returns `{:ok false :candidates [...]}`. Paths may be relative to `root`.
 | `jolt_rename` | `file`, `line`, `col`, `to`, `apply?` |
 | `jolt_clean_ns` | `file`, `apply?` |
 | `jolt_add_require` | `file`, `symbol`, `alias?`, `apply?` — returns `use` |
-| `jolt_replace_form` | `file`, `old_form`, `new_text`, `occurrence?`, `all?`, `apply?` |
+| `jolt_replace_form` | `file`, `old_form` or `range` (`[line, col, end-line, end-col]`, as `jolt_form` returns), `new_text`, `occurrence?`, `all?`, `apply?` |
 | `jolt_insert_form` | `file`, `new_text`, `after?`/`before?`, `occurrence?`, `apply?` |
 | `jolt_refactor` | `kind` (`sort-requires`, `cycle-keyword`, `inline-symbol`, `destructure-keys`, `restructure-keys`, `move-form`), `file`, `line?`, `col?`, `target_file?`, `apply?` |
 | `jolt_format` | `file`, `apply?` |
@@ -63,6 +63,11 @@ directories, `..` and symlinks included.
 Every tool returns one text block holding JSON; a result with `ok: false`
 is flagged `isError`.
 
+A call is checked against the tool's arguments before it runs. One that
+leaves out a required argument, or passes a key the tool does not declare
+(a typo such as `new_form` for `new_text`), is refused with `missing` and
+`unknown` naming the keys, and nothing is read or written.
+
 ### Freshness
 
 The index follows the disk. Each call re-analyzes project files whose mtime
@@ -80,7 +85,8 @@ is written.
 
 `jolt_replace_form` matches by what a form reads as, at any depth, so
 `old_form` may differ from the file in whitespace and line breaks; strings
-and comments never match.
+and comments never match. `new_text: ""` deletes the form; leaving
+`new_text` out is an error.
 
 ### Syntax repair
 
