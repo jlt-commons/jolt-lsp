@@ -184,10 +184,41 @@ navigation over a project index, diagnostics, refactors, and syntax repair.
     "jolt_symbols" "jolt_diagnostics" "jolt_call_hierarchy" "jolt_impact"
     "jolt_deps" "jolt_deps_list" "jolt_deps_grep" "jolt_deps_read" "jolt_form" "jolt_context" "jolt_structural_diff"})
 
+(defn- dashed [k]
+  (string/replace (name k) "_" "-"))
+
 (defn- norm-args [m]
   (into {}
-        (map (fn [[k v]] [(keyword (string/replace (name k) "_" "-")) v]))
+        (map (fn [[k v]] [(keyword (dashed k)) v]))
         m))
+
+(def ^:private schemas
+  (into {} (map (juxt :name :inputSchema)) tools))
+
+(defn- arg-problem
+  "Why args do not fit the tool's inputSchema: a required argument that is
+  absent or null, or a key the schema does not declare. nil when they fit,
+  and for a tool without a schema. A key may be spelled with dashes."
+  [tool args]
+  (when-let [{:keys [properties required]} (schemas tool)]
+    (let [declared (mapv name (keys properties))
+          given (into {} (map (fn [[k v]] [(dashed k) v])) args)
+          missing (vec (remove #(some? (given (dashed %))) required))
+          unknown (vec (keep (fn [k] (when-not (some #(= (dashed k) (dashed %)) declared)
+                                       (name k)))
+                             (keys args)))]
+      (when (or (seq missing) (seq unknown))
+        (cond-> {:ok false
+                 :error (str tool ": "
+                             (string/join
+                              "; "
+                              (cond-> []
+                                (seq missing) (conj (str "missing required " (string/join ", " missing)))
+                                (seq unknown) (conj (str "unknown argument " (string/join ", " unknown)))))
+                             ". Nothing was run. Arguments: "
+                             (string/join ", " (sort declared)) ".")}
+          (seq missing) (assoc :missing missing)
+          (seq unknown) (assoc :unknown unknown))))))
 
 (defn- plugin-dir?
   "A plugin's install directory (Kimi or Claude Code start the server
@@ -210,13 +241,19 @@ navigation over a project index, diagnostics, refactors, and syntax repair.
 (defn last-root [] (:root @api/state))
 
 (defn call-tool [name args]
-  (let [args (norm-args args)
+  (let [problem (arg-problem name args)
+        args (norm-args args)
         root (default-root {:root (:root args) :file (:file args)
                             :last (last-root) :user-dir (server-dir)})
         a (dissoc args :root)]
-    (if (nil? root)
+    (cond
+      problem problem
+
+      (nil? root)
       {:ok false
        :error "No root given and the server runs in a plugin directory: pass root, the project's absolute path."}
+
+      :else
       (case name
         "jolt_index" (do (when (:refresh a) (api/refresh! root))
                          (api/index-status root))

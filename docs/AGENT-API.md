@@ -63,6 +63,11 @@ directories, `..` and symlinks included.
 Every tool returns one text block holding JSON; a result with `ok: false`
 is flagged `isError`.
 
+A call is checked against the tool's arguments before it runs. One that
+leaves out a required argument, or passes a key the tool does not declare
+(a typo such as `new_form` for `new_text`), is refused with `missing` and
+`unknown` naming the keys, and nothing is read or written.
+
 ### Freshness
 
 The index follows the disk. Each call re-analyzes project files whose mtime
@@ -80,7 +85,8 @@ is written.
 
 `jolt_replace_form` matches by what a form reads as, at any depth, so
 `old_form` may differ from the file in whitespace and line breaks; strings
-and comments never match.
+and comments never match. `new_text: ""` deletes the form; leaving
+`new_text` out is an error.
 
 ### Syntax repair
 

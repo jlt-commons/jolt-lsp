@@ -490,12 +490,17 @@
 
 (defn replace-form*
   "Replace the form(s) that read equal to :old-form (anywhere in the file,
-  ignoring whitespace and formatting), or the text in :range."
+  ignoring whitespace and formatting), or the text in :range. An empty
+  :new-text deletes; an absent one is refused, since a caller that left it
+  out or misnamed it did not ask for a deletion."
   [root opts]
   (let [path (resolve-path root (:file opts))
         source (slurp path)
-        new (or (:new-text opts) "")]
-    (or (vet-new new)
+        new (:new-text opts)]
+    (or (when (nil? new)
+          {:ok false
+           :reason "new_text is missing (--new on the command line); pass \"\" to delete the form"})
+        (vet-new new)
         (cond
           (:old-form opts)
           (let [r (replace/replace-form source (:old-form opts) new
