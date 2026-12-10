@@ -128,11 +128,14 @@ navigation over a project index, diagnostics, refactors, and syntax repair.
     :description "Replace the form that reads equal to old_form, at any depth, ignoring whitespace and formatting. Strings and comments never match. Empty new_text deletes it. Several matches are listed: pick with occurrence or pass all."
     :inputSchema (obj {:root root-prop :file file-prop
                        :old_form {:type "string" :description "One Clojure form"}
+                       :range {:type "array" :items {:type "integer" :minimum 1}
+                               :minItems 4 :maxItems 4
+                               :description "Instead of old_form: [line col end-line end-col] of the text to replace, as jolt_form returns it"}
                        :new_text {:type "string" :description "Continuation lines relative to column 1, or at their final indentation"}
                        :occurrence {:type "integer" :minimum 1}
                        :all {:type "boolean"}
                        :apply apply-prop}
-                      ["file" "old_form" "new_text"])}
+                      ["file" "new_text"])}
    {:name "jolt_insert_form"
     :description "Insert new_text after (or before) the form that reads equal to an anchor, indented to it; with no anchor, append to the file."
     :inputSchema (obj {:root root-prop :file file-prop

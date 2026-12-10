@@ -43,7 +43,7 @@ returns `{:ok false :candidates [...]}`. Paths may be relative to `root`.
 | `jolt_rename` | `file`, `line`, `col`, `to`, `apply?` |
 | `jolt_clean_ns` | `file`, `apply?` |
 | `jolt_add_require` | `file`, `symbol`, `alias?`, `apply?` — returns `use` |
-| `jolt_replace_form` | `file`, `old_form`, `new_text`, `occurrence?`, `all?`, `apply?` |
+| `jolt_replace_form` | `file`, `old_form` or `range` (`[line, col, end-line, end-col]`, as `jolt_form` returns), `new_text`, `occurrence?`, `all?`, `apply?` |
 | `jolt_insert_form` | `file`, `new_text`, `after?`/`before?`, `occurrence?`, `apply?` |
 | `jolt_refactor` | `kind` (`sort-requires`, `cycle-keyword`, `inline-symbol`, `destructure-keys`, `restructure-keys`, `move-form`), `file`, `line?`, `col?`, `target_file?`, `apply?` |
 | `jolt_format` | `file`, `apply?` |

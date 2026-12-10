@@ -78,6 +78,22 @@
       (is (string/includes? (:error (mcp/call-tool "jolt_nope" {:root root}))
                             "unknown tool")))))
 
+(deftest replace-form-takes-a-range-from-jolt-form
+  (with-project [root file]
+    (let [forms (mcp/call-tool "jolt_form" {:root root :file file :mode "top"})
+          run (some #(when (string/includes? (:text %) "defn run") %)
+                    (if (map? forms) (:forms forms) forms))
+          r (mcp/call-tool "jolt_replace_form"
+                           {:root root :file file :range (:range run)
+                            :new_text "(defn run [] 3)" :apply true})]
+      (is (= [5 1 5 16] (:range run)) (pr-str forms))
+      (is (:ok r) (pr-str r))
+      (is (= (string/replace probe-src "2" "3") (slurp file))))
+    (testing "neither old_form nor range"
+      (let [r (mcp/call-tool "jolt_replace_form" {:root root :file file :new_text "x"})]
+        (is (false? (:ok r)))
+        (is (= "pass old_form or range" (:reason r)))))))
+
 (deftest a-refused-call-is-an-mcp-error
   (with-project [root file]
     (let [resp (mcp/handle {:jsonrpc "2.0" :id 1 :method "tools/call"
