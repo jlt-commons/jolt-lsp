@@ -5,6 +5,8 @@
 (spec jolt-lsp.paren-doctor {:require :tested})
 
 (ann check [String -> (Opt (Map Any Any))])
+(ann structural-check [String -> (Opt (Map Any Any))])
+(ann subsumption-check [String -> (Opt (Map Any Any))])
 
 (graph validation
   {:start :source
@@ -46,3 +48,18 @@
 
 (law discarded-definition-is-exempt
   (nil? (check "(defn outer [] #_(defn inner [] 1))")))
+
+(law nesting-is-not-a-structural-problem
+  (nil? (structural-check "(defn outer [] (defn inner [] 1))")))
+
+(law structural-check-finds-an-extra-closer
+  (= :extra (:kind (structural-check "(defn f [] 1))"))))
+
+(law subsumption-check-finds-nesting
+  (= :subsumed-def (:kind (subsumption-check "(defn outer [] (defn inner [] 1))"))))
+
+(law siblings-are-not-nested
+  (nil? (subsumption-check "(defn a [] 1) (defn b [] 2)")))
+
+(law stacked-discards-drop-one-form-each
+  (nil? (check "(defn outer [] #_ #_ (defn a []) (defn b []) 1)")))
