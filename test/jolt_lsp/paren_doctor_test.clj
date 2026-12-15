@@ -1,5 +1,5 @@
 (ns jolt-lsp.paren-doctor-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is]]
             [jolt-lsp.paren-doctor :as doctor]))
 
 (deftest clean-source-and-reader-forms-pass
@@ -116,3 +116,19 @@
              "(defn outer [] #_ #^:private (defn inner [] 1))"
              "(defn outer [] #_ ,(defn inner [] 1))"]]
     (is (nil? (doctor/check s)) (pr-str s))))
+
+(deftest stacked-discards-drop-one-form-each
+  (is (nil? (doctor/check "(defn outer [] #_ #_ (defn a []) (defn b []) 1)")))
+  (is (= :subsumed-def
+         (:kind (doctor/check "(defn outer [] #_ #_ (defn a []) (defn b []) (defn c []))")))))
+
+(deftest symbolic-values-are-whole-forms
+  (doseq [s ["[1 #_ ##Inf]" "[#_##NaN 1]"]]
+    (is (nil? (doctor/check s)) (pr-str s)))
+  (is (= :subsumed-def (:kind (doctor/check "(defn outer [] #_ ##Inf (defn inner []))")))))
+
+(deftest reader-characters-inside-symbols-are-not-prefixes
+  (is (nil? (doctor/check "[foo#_]")))
+  (doseq [s ["(defn outer [x x'] (defn inner []))"
+             "(defn outer [] (f x') (defn inner []))"]]
+    (is (= :subsumed-def (:kind (doctor/check s))) (pr-str s))))

@@ -287,3 +287,9 @@
   (is (= :auto-trimmed (:reason (lisp/balance "(defn f [] 1))"))))
   (is (= "(let [x 1\n      y 2]\n  (+ x y))"
          (:content (lisp/balance "(let [x 1\n      y 2\n  (+ x y))")))))
+
+(deftest a-nested-definition-loads-so-diagnose-accepts-it
+  (doseq [s ["(defn init [] (defmethod foo :x [_] 1))"
+             "(defn outer []\n  (defn inner [] 1))"
+             "[1 #_ ##Inf]"]]
+    (is (nil? (lisp/diagnose s)) (pr-str s))))

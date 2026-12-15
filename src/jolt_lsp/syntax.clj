@@ -204,18 +204,7 @@
             :line (:line finding) :col (:col finding)}
            (when (= :string (:string-kind finding))
              (when-let [line (first-odd-quote-line s)]
-               {:line line})))
-
-    :subsumed-def
-    (-> finding
-        (dissoc :kind)
-        (assoc :reason :subsumed-def))))
-
-(defn- failure-status [diagnosis]
-  (case (:reason diagnosis)
-    :subsumed-def :subsumed
-    :does-not-read :unreadable
-    :unbalanced))
+               {:line line})))))
 
 (defn diagnose
   "Why `s` would not load AS WRITTEN — nil when it loads.
@@ -233,16 +222,21 @@
     :unterminated-string  at the line the quote count first goes odd
     :does-not-read        every delimiter balances and it still is not
                           Clojure — carries the reader's own words
-    :subsumed-def         an unquoted defining form nested in another one"
+
+  A defining form nested in another one is legal and is NOT reported here:
+  this gates every edit and lint. `balance` reports it."
   [s]
   (let [scanned (scan s)
-        finding (doctor/check s)]
+        err (when (= :balanced (:balance scanned)) (read-error s))
+        loads? (and (= :balanced (:balance scanned)) (nil? err))
+        ;; the reader has the last word: text that loads has no finding
+        finding (when-not loads? (doctor/structural-check s))]
     (if finding
       (finding->diagnosis s scanned finding)
       (let [{:keys [balance stack inside at open-at expected got]} scanned
             pos (fn [i] (line-col s i))]
         (case balance
-          :balanced (when-let [err (read-error s)]
+          :balanced (when err
                       {:reason :does-not-read :error err})
 
           :unclosed (cond-> (merge {:reason :unclosed :count (count stack)}
@@ -301,10 +295,12 @@
         {:content repaired :inserts (vec changes)}))
     (catch Throwable _ nil)))
 
-(defn- validate-repair [result]
-  (if-let [finding (doctor/check (:content result))]
-    (let [diagnosis (finding->diagnosis (:content result) (scan (:content result)) finding)]
-      (assoc diagnosis :status (failure-status diagnosis)))
+(defn- refuse-subsumed
+  "`result`, whose :content reads, or the :subsumed verdict when a defining
+  form in it sits inside another."
+  [result]
+  (if-let [finding (doctor/subsumption-check (:content result))]
+    (-> finding (dissoc :kind) (assoc :status :subsumed :reason :subsumed-def))
     result))
 
 (defn balance
@@ -362,7 +358,7 @@
         ;; to fix, because parinfer would resolve both by DELETING (5wb).
         indented (fn []
                    (when-let [{:keys [content inserts]} (indent-repair s)]
-                     (validate-repair
+                     (refuse-subsumed
                        {:status :repaired :content content :reason :auto-indented
                         :count (count inserts) :inserts inserts})))
         refuse (fn [] (or (indented) (assoc (diagnose s) :status :unbalanced)))]
@@ -372,8 +368,8 @@
       ;; this is Clojure, and asking only the first one is how balanced-but-
       ;; unreadable source reached disk with no warning at all.
       (if-let [d (diagnose s)]
-        (assoc d :status (failure-status d))
-        {:status :balanced :content s})
+        (assoc d :status (if (= :does-not-read (:reason d)) :unreadable :unbalanced))
+        (refuse-subsumed {:status :balanced :content s}))
 
       :unclosed
       ;; A trailing truncation: append the missing closers, innermost first.
@@ -385,7 +381,7 @@
       (let [closers (apply str (map (comp opener->closer first) (reverse stack)))
             repaired (str s closers)]
         (if (and (nil? inside) (reads? repaired))
-          (validate-repair
+          (refuse-subsumed
             {:status :repaired :content repaired :reason :auto-closed
              :count (count stack) :closers closers})
           (refuse)))
@@ -407,7 +403,7 @@
                                 :stray (recur cut (inc removed))
                                 nil))))))]
         (if trimmed
-          (validate-repair
+          (refuse-subsumed
             {:status :repaired :content (first trimmed) :reason :auto-trimmed
              :count (second trimmed)})
           (refuse)))
@@ -440,7 +436,7 @@
                               "reads as one string. Fix line " line " — the reader's own complaint will "
                               "point somewhere far below it.")
     :does-not-read (str "every delimiter balances and it still is not Clojure — " error)
-    :subsumed-def (str "line " line ", col " col ": toplevel form '" form
+    :subsumed-def (str "line " line ", col " col ": defining form '" form
                        "' is subsumed by enclosing '" enclosing-form "' at line "
                        enclosing-line ", col " enclosing-col
                        ". Move it outside the enclosing form or close that form first.")

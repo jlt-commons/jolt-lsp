@@ -314,3 +314,13 @@
     (is (= :subsumed (:status r)))
     (is (= :subsumed-def (:reason r)))
     (is (= text (slurp path)))))
+
+(deftest edits-and-diagnostics-accept-nested-definitions
+  (let [root (project! {"src/app/a.clj" "(ns app.a)\n(defmulti foo identity)\n(defn init [] 1)\n"})
+        path (str root "/src/app/a.clj")
+        new "(defn init [] (defmethod foo :x [_] 1))"
+        r (api/replace-form* root {:file "src/app/a.clj" :old-form "(defn init [] 1)"
+                                   :new-text new :apply true})]
+    (is (:ok r) (pr-str r))
+    (is (string/includes? (slurp path) new))
+    (is (nil? (diagnostics/syntax-errors (slurp path))))))

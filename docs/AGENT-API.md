@@ -95,6 +95,8 @@ mismatch), unterminated strings (at the line the string opened, not where
 the reader gave up), balanced text that still does not read, and unquoted
 defining forms subsumed by other defining forms. Quote and syntax-quote
 tracking exempts macro-generated definitions; `#_` forms are discarded.
+Nested definitions are legal Clojure, so only `jolt_check` reports them:
+edits, `jolt_diagnostics` and `lint` accept them.
 It repairs only what cannot re-parent code: a dropped trailing closer, extra
 trailing closers, and a closer the indentation places (parinfer indent
 mode, insert-only). Everything else is reported for the agent to fix. A

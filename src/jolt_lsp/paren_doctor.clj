@@ -1,7 +1,8 @@
 ;; Adapted from xificurC's paren-doctor.py:
 ;; https://gist.github.com/xificurC/85085ab642abff13396334491adfb9f1
 (ns jolt-lsp.paren-doctor
-  "Fail-fast Clojure delimiter and reader-form validation.")
+  "Fail-fast Clojure delimiter and reader-form validation."
+  (:require [clojure.string :as str]))
 
 (def ^:private opener->closer {\( \) \[ \] \{ \}})
 (def ^:private closer->opener {\) \( \] \[ \} \{})
@@ -31,7 +32,7 @@
 
 (defn- skip-line [s p]
   (let [i (:i p)
-        end (or (clojure.string/index-of s "\n" i) (count s))]
+        end (or (str/index-of s "\n" i) (count s))]
     (advance s p (- end i))))
 
 (defn- scan-string [s p kind]
@@ -80,6 +81,15 @@
       (if (or (not (pos? left)) (nil? c) (contains? token-terminators c))
         p
         (recur (dec left) (advance s p 1))))))
+
+(defn- skip-atom
+  "Past one whole token, so a quote or # inside a symbol (x', foo#) is not
+  taken for a reader prefix. A prefix or whitespace is one character."
+  [s p]
+  (let [c (char-at s (:i p))]
+    (if (or (= \# c) (contains? form-prefixes c) (contains? token-terminators c))
+      (advance s p 1)
+      (skip-token s p))))
 
 (defn- skip-form [s p]
   (loop [left (inc (count s)) p p stack [] targets [0]]
@@ -132,9 +142,7 @@
 
           (and (= \# c) (= \_ (char-at s (inc (:i p)))))
           (recur (dec left) (advance s p 2) stack
-                 (if (> (count stack) target)
-                   (conj targets (count stack))
-                   targets))
+                 (conj targets (count stack)))
 
           (and (= \# c) (= \^ (char-at s (inc (:i p)))))
           (recur (dec left) (advance s p 2) stack
@@ -142,6 +150,14 @@
 
           (and (= \# c) (contains? #{\' \=} (char-at s (inc (:i p)))))
           (recur (dec left) (advance s p 2) stack targets)
+
+          ;; ##Inf, ##NaN: the token is the form, not a prefix of the next one
+          (and (= \# c) (= \# (char-at s (inc (:i p)))))
+          (let [p' (skip-token s (advance s p 2))
+                targets' (if (= (count stack) target) (pop targets) targets)]
+            (if (empty? targets')
+              [nil p']
+              (recur (dec left) p' stack targets')))
 
           (= \# c)
           (recur (dec left) (skip-token s (advance s p 1)) stack targets)
@@ -183,7 +199,9 @@
               [nil p']
               (recur (dec left) p' stack targets'))))))))
 
-(defn- structural-check [s]
+(defn structural-check
+  "The first delimiter or string problem in `s`, or nil."
+  [s]
   (loop [left (inc (count s))
          p {:i 0 :line 1 :col 1} stack []]
     (if-not (pos? left)
@@ -231,7 +249,7 @@
               {:kind :extra :char c :line (:line p) :col (:col p)})
 
             :else
-            (recur (dec left) (advance s p 1) stack)))))))
+            (recur (dec left) (skip-atom s p) stack)))))))
 
 (def ^:private defining-heads
   #{"def" "defn" "defn-" "defmacro" "defmacro-" "defmulti" "defmethod"
@@ -253,7 +271,7 @@
           (recur (dec left) (inc i))
           (= \; c)
           (recur (dec left)
-                 (or (some-> (clojure.string/index-of s "\n" i) inc) (count s)))
+                 (or (some-> (str/index-of s "\n" i) inc) (count s)))
           (contains? #{\' \` \,} c)
           (recur (dec left) (inc i))
           (head-char? c)
@@ -263,7 +281,11 @@
               (subs s i end)))
           :else nil)))))
 
-(defn- subsumption-check [s]
+(defn subsumption-check
+  "The first unquoted defining form nested in another one, or nil. Such code
+  is legal Clojure; it is a hint that a closer went missing, not an error.
+  `s` must be structurally sound."
+  [s]
   (loop [left (inc (count s)) p {:i 0 :line 1 :col 1}
          stack [] pending nil]
     (when (pos? left)
@@ -346,10 +368,10 @@
 
           (get closer->opener c)
           (recur (dec left) (advance s p 1)
-                 (if (seq stack) (pop stack) stack) pending)
+                 (if (seq stack) (pop stack) stack) nil)
 
           :else
-          (recur (dec left) (advance s p 1) stack nil))))))
+          (recur (dec left) (skip-atom s p) stack nil))))))
 
 (defn check
   "Return the first structural or subsumption finding in Clojure source."
