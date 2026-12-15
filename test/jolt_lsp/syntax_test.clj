@@ -253,3 +253,43 @@
   (let [r (lisp/vet "(defn f [] 1)) (g)" {:whole? true})]
     (is (nil? (:code r)))
     (is (= :stray (:reason (:problem r))))))
+
+(deftest a-swallowed-definition-is-subsumed
+  (let [r (lisp/balance "(defn outer []\n  (defn inner [] 1))")]
+    (is (= :subsumed (:status r)))
+    (is (= :subsumed-def (:reason r)))
+    (is (= "defn" (:form r)))
+    (is (= 2 (:line r)))
+    (is (= 3 (:col r)))
+    (is (= "defn" (:enclosing-form r)))
+    (is (= 1 (:enclosing-line r)))
+    (is (= 1 (:enclosing-col r)))
+    (is (nil? (:content r)))
+    (is (re-find #"'defn' is subsumed by enclosing 'defn'" (lisp/explain r)))))
+
+(deftest quoted-generated-definitions-remain-balanced
+  (doseq [s ["(defn outer [] '(defn inner [] 1))"
+             "(defmacro outer [] `(defn inner [] 1))"]]
+    (is (= :balanced (:status (lisp/balance s))) (pr-str s))))
+
+(deftest a-repair-candidate-must-not-contain-subsumption
+  (let [s "(defn outer []\n  (defn inner [] 1)\n  (inc 1)"
+        r (lisp/balance s)
+        v (lisp/vet s {:whole? true})]
+    (is (= :subsumed (:status r)))
+    (is (= :subsumed-def (:reason r)))
+    (is (nil? (:content r)))
+    (is (= :subsumed-def (:reason (:problem v))))
+    (is (nil? (:code v)))))
+
+(deftest the-subsumption-gate-preserves-safe-repairs
+  (is (= :auto-closed (:reason (lisp/balance "(defn f [] (+ 1 2)"))))
+  (is (= :auto-trimmed (:reason (lisp/balance "(defn f [] 1))"))))
+  (is (= "(let [x 1\n      y 2]\n  (+ x y))"
+         (:content (lisp/balance "(let [x 1\n      y 2\n  (+ x y))")))))
+
+(deftest a-nested-definition-loads-so-diagnose-accepts-it
+  (doseq [s ["(defn init [] (defmethod foo :x [_] 1))"
+             "(defn outer []\n  (defn inner [] 1))"
+             "[1 #_ ##Inf]"]]
+    (is (nil? (lisp/diagnose s)) (pr-str s))))

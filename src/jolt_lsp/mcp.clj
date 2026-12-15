@@ -20,9 +20,10 @@ navigation over a project index, diagnostics, refactors, and syntax repair.
   jolt_impact. Symbols may be fqns (app.core/run) or bare names.
 - jolt_replace_form matches a form by what it READS as, not its text, so
   whitespace and line breaks in old_form do not matter.
-- After writing Clojure, jolt_check finds unbalanced delimiters and unreadable
-  text with line/col, and repairs a dropped trailing paren or an unclosed
-  form the indentation places.")
+- After writing Clojure, jolt_check finds unbalanced delimiters, unreadable
+  text, and defining forms subsumed by other defining forms with line/col.
+  It repairs a dropped trailing paren or an unclosed form the indentation
+  places, but refuses to write a repair that still contains subsumption.")
 
 (defn- obj [props & [required]]
   (cond-> {:type "object" :properties props}
@@ -107,7 +108,7 @@ navigation over a project index, diagnostics, refactors, and syntax repair.
     :description "One-call pack for a namespace: vars, requires/aliases, dependencies, dependents, diagnostics."
     :inputSchema (obj {:root root-prop :ns {:type "string"} :file file-prop})}
    {:name "jolt_check"
-    :description "Check Clojure text for unbalanced delimiters, unterminated strings and unreadable tokens, with line/col. Repairs what is safe: a dropped trailing paren, an extra trailing closer, a closer the indentation implies. fix=true writes the repair to the file."
+    :description "Check Clojure text for unbalanced delimiters, unterminated strings, unreadable tokens, and quote-aware subsumed defining forms, with line/col. Repairs what is safe: a dropped trailing paren, an extra trailing closer, a closer the indentation implies. fix=true writes the repair unless validation finds subsumption."
     :inputSchema (obj {:root root-prop :file file-prop
                        :code {:type "string" :description "Text to check instead of a file"}
                        :fix {:type "boolean"}})}

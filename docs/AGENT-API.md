@@ -92,10 +92,16 @@ and comments never match. `new_text: ""` deletes the form; leaving
 
 `jolt_check` reports unbalanced delimiters (naming both ends of a
 mismatch), unterminated strings (at the line the string opened, not where
-the reader gave up), and balanced text that still does not read. It
-repairs only what cannot re-parent code: a dropped trailing closer, extra
+the reader gave up), balanced text that still does not read, and unquoted
+defining forms subsumed by other defining forms. Quote and syntax-quote
+tracking exempts macro-generated definitions; `#_` forms are discarded.
+Nested definitions are legal Clojure, so only `jolt_check` reports them:
+edits, `jolt_diagnostics` and `lint` accept them.
+It repairs only what cannot re-parent code: a dropped trailing closer, extra
 trailing closers, and a closer the indentation places (parinfer indent
-mode, insert-only). Everything else is reported for the agent to fix.
+mode, insert-only). Everything else is reported for the agent to fix. A
+repair candidate that still contains subsumption is refused and `fix=true`
+does not write it.
 
 Broken files still index: the broken top-level form is masked and the forms
 around it are kept, and `jolt_diagnostics` reports a `syntax-error`.

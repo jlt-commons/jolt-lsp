@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.0 - 2026-12-15
+
+- `jolt_check` reports an unquoted defining form nested in another one, the
+  usual sign of a closer that went missing: status `subsumed`, with the
+  location of both forms. Quoted and syntax-quoted definitions, such as a
+  macro's output, and `#_` forms are exempt. Nested definitions are legal
+  Clojure, so edits, `jolt_diagnostics` and `lint` still accept them.
+- `jolt_check` no longer offers or writes a repair whose result has a
+  definition nested in another.
+
 ## v0.6.2 - 2026-12-10
 
 - MCP tool calls are checked against the tool's input schema before they run.
