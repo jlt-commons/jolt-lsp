@@ -16,9 +16,11 @@
   char literal, or a line comment does not count — and every repair is
   re-validated by actually reading it.
 
-  For a lisp this is the whole story, as dirge's comment puts it: any balanced
-  paren arrangement reads, so getting the balance right is getting it right."
+  Balanced and repaired text is also checked for quote-aware subsumption: a
+  defining form nested in another defining form is a repair scar, while quoted
+  macro-generated definitions remain data."
   (:require [clojure.string :as str]
+            [jolt-lsp.paren-doctor :as doctor]
             [parinferish.core :as parinfer]))
 
 (def ^:private opener->closer {\( \), \[ \], \{ \}})
@@ -177,6 +179,44 @@
 
 (defn- reads? [content] (nil? (read-error content)))
 
+(defn- finding->diagnosis [s scanned finding]
+  (case (:kind finding)
+    :extra
+    {:reason :stray :line (:line finding) :col (:col finding)}
+
+    :mismatched
+    {:reason :mismatch :expected (:expected finding) :got (:got finding)
+     :line (:line finding) :col (:col finding)
+     :open-line (:open-line finding) :open-col (:open-col finding)}
+
+    :missing
+    (let [{:keys [stack inside]} scanned
+          outer (first stack)
+          outer-pos (when outer (line-col s (second outer)))]
+      (cond-> {:reason :unclosed
+               :count (if (seq stack) (count stack) 1)
+               :line (or (:line outer-pos) (:line finding))
+               :col (or (:col outer-pos) (:col finding))}
+        inside (assoc :inside-line (:line (line-col s inside)))))
+
+    :unclosed-string
+    (merge {:reason :unterminated-string
+            :line (:line finding) :col (:col finding)}
+           (when (= :string (:string-kind finding))
+             (when-let [line (first-odd-quote-line s)]
+               {:line line})))
+
+    :subsumed-def
+    (-> finding
+        (dissoc :kind)
+        (assoc :reason :subsumed-def))))
+
+(defn- failure-status [diagnosis]
+  (case (:reason diagnosis)
+    :subsumed-def :subsumed
+    :does-not-read :unreadable
+    :unbalanced))
+
 (defn diagnose
   "Why `s` would not load AS WRITTEN — nil when it loads.
 
@@ -192,32 +232,34 @@
     :mismatch             the wrong closer, naming BOTH ends
     :unterminated-string  at the line the quote count first goes odd
     :does-not-read        every delimiter balances and it still is not
-                          Clojure — carries the reader's own words"
+                          Clojure — carries the reader's own words
+    :subsumed-def         an unquoted defining form nested in another one"
   [s]
-  (let [{:keys [balance stack inside at open-at expected got]} (scan s)
-        pos (fn [i] (line-col s i))]
-    (case balance
-      :balanced (when-let [err (read-error s)]
-                  {:reason :does-not-read :error err})
+  (let [scanned (scan s)
+        finding (doctor/check s)]
+    (if finding
+      (finding->diagnosis s scanned finding)
+      (let [{:keys [balance stack inside at open-at expected got]} scanned
+            pos (fn [i] (line-col s i))]
+        (case balance
+          :balanced (when-let [err (read-error s)]
+                      {:reason :does-not-read :error err})
 
-      :unclosed (cond-> (merge {:reason :unclosed :count (count stack)}
-                               (pos (second (first stack))))
-                  inside (assoc :inside-line (:line (pos inside))))
+          :unclosed (cond-> (merge {:reason :unclosed :count (count stack)}
+                                   (pos (second (first stack))))
+                      inside (assoc :inside-line (:line (pos inside))))
 
-      :stray (merge {:reason :stray} (pos at))
+          :stray (merge {:reason :stray} (pos at))
 
-      :mismatch (merge {:reason :mismatch :expected expected :got got}
-                       (pos at)
-                       (let [{:keys [line col]} (pos open-at)]
-                         {:open-line line :open-col col}))
+          :mismatch (merge {:reason :mismatch :expected expected :got got}
+                           (pos at)
+                           (let [{:keys [line col]} (pos open-at)]
+                             {:open-line line :open-col col}))
 
-      ;; The line the running quote count first goes ODD, not the reader's
-      ;; row: the reader runs on past the real opening line and blames
-      ;; something far below (vis parse-diagnose/first-odd-quote-line).
-      :unterminated-string (merge {:reason :unterminated-string}
-                                  (pos at)
-                                  (when-let [l (first-odd-quote-line s)]
-                                    {:line l})))))
+          :unterminated-string (merge {:reason :unterminated-string}
+                                      (pos at)
+                                      (when-let [l (first-odd-quote-line s)]
+                                        {:line l})))))))
 
 (defn indent-repair
   "Repair from INDENTATION, or nil. The rung below the delimiter stack's own.
@@ -259,6 +301,12 @@
         {:content repaired :inserts (vec changes)}))
     (catch Throwable _ nil)))
 
+(defn- validate-repair [result]
+  (if-let [finding (doctor/check (:content result))]
+    (let [diagnosis (finding->diagnosis (:content result) (scan (:content result)) finding)]
+      (assoc diagnosis :status (failure-status diagnosis)))
+    result))
+
 (defn balance
   "Diagnose, and where it is safe to, repair Clojure source.
 
@@ -289,6 +337,12 @@
       the imbalance is mid-file or a mismatch — left for the model, never
       silently rewritten, because closing it would re-parent code.
 
+    {:status :subsumed :reason :subsumed-def
+                         :form f :line L :col C
+                         :enclosing-form f :enclosing-line L :enclosing-col C}
+      an unquoted defining form is nested in another defining form. Applies to
+      balanced input and repair candidates; no repaired content is returned.
+
     {:status :unreadable :reason :does-not-read :error \"<the reader's words>\"}
       EVERY DELIMITER IS IN THE RIGHT PLACE AND IT STILL IS NOT CLOJURE.
       This case used to return `:balanced`, and so passed silently through
@@ -308,8 +362,9 @@
         ;; to fix, because parinfer would resolve both by DELETING (5wb).
         indented (fn []
                    (when-let [{:keys [content inserts]} (indent-repair s)]
-                     {:status :repaired :content content :reason :auto-indented
-                      :count (count inserts) :inserts inserts}))
+                     (validate-repair
+                       {:status :repaired :content content :reason :auto-indented
+                        :count (count inserts) :inserts inserts})))
         refuse (fn [] (or (indented) (assoc (diagnose s) :status :unbalanced)))]
     (case balance
       :balanced
@@ -317,7 +372,7 @@
       ;; this is Clojure, and asking only the first one is how balanced-but-
       ;; unreadable source reached disk with no warning at all.
       (if-let [d (diagnose s)]
-        (assoc d :status :unreadable)
+        (assoc d :status (failure-status d))
         {:status :balanced :content s})
 
       :unclosed
@@ -330,8 +385,9 @@
       (let [closers (apply str (map (comp opener->closer first) (reverse stack)))
             repaired (str s closers)]
         (if (and (nil? inside) (reads? repaired))
-          {:status :repaired :content repaired :reason :auto-closed
-           :count (count stack) :closers closers}
+          (validate-repair
+            {:status :repaired :content repaired :reason :auto-closed
+             :count (count stack) :closers closers})
           (refuse)))
 
       :stray
@@ -351,8 +407,9 @@
                                 :stray (recur cut (inc removed))
                                 nil))))))]
         (if trimmed
-          {:status :repaired :content (first trimmed) :reason :auto-trimmed
-           :count (second trimmed)}
+          (validate-repair
+            {:status :repaired :content (first trimmed) :reason :auto-trimmed
+             :count (second trimmed)})
           (refuse)))
 
       (refuse))))
@@ -361,7 +418,7 @@
   "The one sentence an agent reads about a `balance`/`diagnose` verdict, or nil
   when there is nothing to say. Ported from samizdat's clojure-syntax prompt."
   [{:keys [reason count closers line col got expected open-line open-col
-           inside-line error]}]
+           inside-line error form enclosing-form enclosing-line enclosing-col]}]
   (case reason
     :auto-closed (str "auto-closed " count " unclosed delimiter(s) at a trailing truncation: appended `"
                       closers "`. If that placement is wrong, resend the corrected text.")
@@ -383,6 +440,10 @@
                               "reads as one string. Fix line " line " — the reader's own complaint will "
                               "point somewhere far below it.")
     :does-not-read (str "every delimiter balances and it still is not Clojure — " error)
+    :subsumed-def (str "line " line ", col " col ": toplevel form '" form
+                       "' is subsumed by enclosing '" enclosing-form "' at line "
+                       enclosing-line ", col " enclosing-col
+                       ". Move it outside the enclosing form or close that form first.")
     nil))
 
 (defn vet

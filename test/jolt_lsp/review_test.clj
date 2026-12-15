@@ -288,3 +288,29 @@
     (doseq [row (range 0 8) col (range 0 14)]
       (is (= (text/position->offset s [row col]) (tix/position->offset s [row col])))
       (is (= (text/codepoint->utf16-col s row col) (tix/codepoint->utf16-col s row col))))))
+
+(deftest check-refuses-to-write-a-subsumed-repair
+  (let [text "(defn outer []\n  (defn inner [] 1)\n  (inc 1)"
+        root (project! {"src/app/a.clj" text})
+        path (str root "/src/app/a.clj")
+        r (api/check root {:file "src/app/a.clj" :fix true})]
+    (is (false? (:ok r)))
+    (is (= :subsumed (:status r)))
+    (is (= :subsumed-def (:reason r)))
+    (is (= "defn" (:form r)))
+    (is (= 2 (:line r)))
+    (is (= 3 (:col r)))
+    (is (= "defn" (:enclosing-form r)))
+    (is (= 1 (:enclosing-line r)))
+    (is (= 1 (:enclosing-col r)))
+    (is (= text (slurp path)))))
+
+(deftest check-refuses-unquoted-metadata-repair
+  (let [text "(defmacro outer []\n  `(do ~^:private (defn inner [] 1))"
+        root (project! {"src/app/a.clj" text})
+        path (str root "/src/app/a.clj")
+        r (api/check root {:file "src/app/a.clj" :fix true})]
+    (is (false? (:ok r)))
+    (is (= :subsumed (:status r)))
+    (is (= :subsumed-def (:reason r)))
+    (is (= text (slurp path)))))

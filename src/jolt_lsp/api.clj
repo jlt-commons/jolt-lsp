@@ -385,7 +385,11 @@
                    note (assoc :note note)
                    (:reason r) (assoc :reason (:reason r))
                    (:line r) (assoc :line (:line r) :col (:col r))
-                   (:open-line r) (assoc :open-line (:open-line r) :open-col (:open-col r)))]
+                   (:open-line r) (assoc :open-line (:open-line r) :open-col (:open-col r))
+                   (:form r) (assoc :form (:form r)
+                                    :enclosing-form (:enclosing-form r)
+                                    :enclosing-line (:enclosing-line r)
+                                    :enclosing-col (:enclosing-col r)))]
         (cond
           (not= :repaired (:status r)) base
 
