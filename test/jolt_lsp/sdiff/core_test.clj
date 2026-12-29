@@ -239,3 +239,13 @@
     (is (nil? (:was form)) "a value edited is not a renamed form")
     (is (= [[:added [["key" ":endpoint/a"] ["key" ":deps"] ["#3 :cache"]]]]
            (mapv (juxt :op :path) (:changes form))))))
+
+(deftest a-map-entry-added-or-removed-carries-its-key
+  (let [r (c/file-report "a.clj"
+                         "(ns a)\n(defn f [s] (t s {:a/flag? true}))\n"
+                         "(ns a)\n(defn f [s] (t s {::p/purpose p/SCAN}))\n")
+        changes (:changes (first (:forms r)))
+        removed (first (filter #(= :removed (:op %)) changes))
+        added (first (filter #(= :added (:op %)) changes))]
+    (is (= ":a/flag?" (src (:key removed))) "a removed map entry carries its key")
+    (is (= "::p/purpose" (src (:key added))) "an added map entry carries its key")))
