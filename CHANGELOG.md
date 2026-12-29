@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.7.1 - 2026-12-29
+
+- A top-level map, such as an EDN file keyed by entity id, is named by its
+  first key and diffed key by key, so a value edit is no longer reported as a
+  renamed form holding the whole old value.
+- A name defined more than once keeps both definitions, told apart as
+  `(1 of 2)` and `(2 of 2)`. Repeats pair across sides by content first, then
+  from the last back, so removing either definition is reported.
+- A map entry added or removed carries its key on the change, so reviewers see
+  the key that was added or dropped, not only its value.
+- A literal (`true`, `nil`, a number or a string) replaced by something else
+  is a value change, not a rename.
+- A `cond` clause pairs by its test, so an inserted clause is one addition
+  instead of shifting every later clause.
+
 ## v0.7.0 - 2026-12-15
 
 - `jolt_check` reports an unquoted defining form nested in another one, the
