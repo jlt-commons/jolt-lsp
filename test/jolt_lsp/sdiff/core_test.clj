@@ -1,5 +1,5 @@
 ;; Ported from sdiff, https://github.com/semantic-namespace/diff (commit
-;; 70e436e), MIT License, Copyright (c) 2026 @tangrammer.
+;; 90b5eaf), MIT License, Copyright (c) 2026 @tangrammer.
 ;;
 ;; SPDX-License-Identifier: MIT
 (ns jolt-lsp.sdiff.core-test
@@ -194,3 +194,48 @@
     (is (= 1 (count (:changes f))))
     (is (= :replaced (:op chg)))
     (is (= ["key" ":from"] (last (:path chg))) "the change is named by its place inside the element")))
+
+(deftest a-cond-clause-pairs-by-its-test
+  (let [ops (fn [old new] (mapv (juxt :op (comp c/fmt-path :path)) (:changes (first (:forms (c/file-report "a.clj" old new))))))
+        base "(ns a)\n(defn f [d]\n  (cond\n    (= :get (:m d)) (get-it d)\n    (= :post (:m d)) (let [p (props d)] (post-it p))\n    :else (nope d)))\n"]
+    (is (= [[:added "body › clause (forbidden? d)"]]
+           (ops base (str/replace base "(cond\n" "(cond\n    (forbidden? d) {:status 403}\n")))
+        "an inserted clause is one addition, and the clauses after it stay paired")
+    (is (= [[:replaced "body › clause (= :post (:m d)) › = 1 › :post"]]
+           (ops base (str/replace base ":post" ":put")))
+        "an edited test stays the same clause")))
+
+(deftest a-literal-replaced-is-not-a-rename
+  (let [a {:path "a.clj" :old "(ns a)\n(defn f [] (g true))\n" :new "(ns a)\n(defn f [] (g p/SCAN))\n"}
+        b {:path "b.clj" :old "(ns b)\n(defn h [] (g true))\n" :new "(ns b)\n(defn h [] (g p/SCAN))\n"}
+        {:keys [files renames]} (c/rollup-renames (mapv #(c/file-report (:path %) (:old %) (:new %)) [a b]))]
+    (is (empty? renames) "true → p/SCAN at two sites is a value change")
+    (is (every? #(= :semantic (:verdict %)) files))))
+
+(deftest a-repeated-definition-removed-is-reported
+  (let [first-def "(s/def ::limit (and int? #(> 200 %)))\n"
+        last-def "(s/def ::limit (s/nilable pos-int?))\n"
+        summary (fn [old new]
+                  (let [r (c/file-report "a.clj" old new)]
+                    [(:verdict r) (mapv (juxt :id (comp (partial mapv :op) :changes)) (:forms r))]))]
+    (is (= [:semantic [[["s/def" "::limit" "(1 of 2)"] [:removed-form]]]]
+           (summary (str "(ns a)\n" first-def last-def) (str "(ns a)\n" last-def)))
+        "the earlier definition, the one the later shadowed, is the one removed")
+    (is (= [:semantic [[["s/def" "::limit" "(2 of 2)"] [:removed-form]]]]
+           (summary (str "(ns a)\n" first-def last-def) (str "(ns a)\n" first-def)))
+        "removing the later definition, the one in effect, is reported as that one removed")
+    (is (= [:semantic [[["s/def" "::limit" "(1 of 2)"] [:replaced]]]]
+           (summary (str "(ns a)\n" first-def last-def) (str "(ns a)\n(s/def ::limit (and int? #(> 100 %)))\n" last-def)))
+        "an edit to one repeat is a change to that repeat")
+    (is (= [:whitespace-only []]
+           (summary (str "(ns a)\n" first-def last-def) (str "(ns a)\n" first-def "\n" last-def))))))
+
+(deftest a-top-level-map-changes-by-key
+  (let [old "{:endpoint/a\n {:type :get\n  :deps [:db :log]}}\n"
+        new "{:endpoint/a\n {:type :get\n  :deps [:db :log :cache]}}\n"
+        r (c/file-report "registry.edn" old new)
+        [form] (:forms r)]
+    (is (= ["map" ":endpoint/a"] (:id form)) "a map is named by its first key, not by its first value")
+    (is (nil? (:was form)) "a value edited is not a renamed form")
+    (is (= [[:added [["key" ":endpoint/a"] ["key" ":deps"] ["#3 :cache"]]]]
+           (mapv (juxt :op :path) (:changes form))))))

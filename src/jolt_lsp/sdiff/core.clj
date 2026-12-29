@@ -1,5 +1,5 @@
 ;; Ported from sdiff, https://github.com/semantic-namespace/diff (commit
-;; 70e436e), MIT License, Copyright (c) 2026 @tangrammer. Copied as written
+;; 90b5eaf), MIT License, Copyright (c) 2026 @tangrammer. Copied as written
 ;; and adapted for samizdat, then moved to jolt-lsp; the original
 ;; notice is in docs/third-party/sdiff-LICENSE.
 ;;
@@ -70,14 +70,17 @@
         (concat binding-forms defn-forms thread-forms)))
 
 (defn top-id
-  "Identity of a top-level form: what pairs it with its counterpart on the other side."
+  "Identity of a top-level form: what pairs it with its counterpart on the other
+  side. A map, such as an EDN file's top-level map, is named by its first key."
   [node]
   (let [[hd a b] (kids (unwrap node))]
-    (case (some-> hd n/string)
-      "ns"        ["ns" (n/string a)]
-      "defmethod" ["defmethod" (n/string a) (n/string b)]
-      nil         [(name (n/tag node)) (short (n/string node))]
-      [(n/string hd) (when a (n/string a))])))
+    (if (= :map (n/tag (unwrap node)))
+      ["map" (some-> hd n/string short)]
+      (case (some-> hd n/string)
+        "ns"        ["ns" (n/string a)]
+        "defmethod" ["defmethod" (n/string a) (n/string b)]
+        nil         [(name (n/tag node)) (short (n/string node))]
+        [(n/string hd) (when a (n/string a))]))))
 
 (defn label [k] (or (head k) (name (n/tag k))))
 
@@ -99,8 +102,10 @@
            (rest ks))
 
       (= hd "cond")
-      (map-indexed (fn [i [t e]] [[(str "clause " (inc i))] (n/list-node [t e])])
-                   (partition 2 (rest ks)))
+      (let [clauses (partition 2 (rest ks))
+            tests (map (fn [[t]] (short (n/string t))) clauses)]
+        (map (fn [[t e] test nth-same] [(cond-> ["clause" test] (pos? nth-same) (conj (inc nth-same))) (n/list-node [t e])])
+             clauses tests (map-indexed (fn [i x] (count (filter #{x} (take i tests)))) tests)))
 
       (= hd "case")
       (concat [[["expr"] (second ks)]]
@@ -120,7 +125,7 @@
                     (map-indexed (fn [j b] [[(if (= 1 (count body)) "body" (str "body " (inc j)))] b]) body)))))
 
       (= :map (n/tag node))
-      (map (fn [[k v]] [["key" (n/string k)] v]) (partition 2 ks))
+      (map (fn [[k v]] [(with-meta ["key" (n/string k)] {:key k}) v]) (partition 2 ks))
 
       (#{:vector :set} (n/tag node))
       ::lcs
@@ -152,8 +157,8 @@
                                 leaf (or a b)
                                 step (if (and (str/starts-with? (str (first id)) "arg ") (empty? (kids leaf))) [(short (n/string leaf))] id)]
                             (cond (and a b) (diff (conj path step) a b)
-                                  a         [{:op :removed :path (conj path step) :old a}]
-                                  :else     [{:op :added   :path (conj path step) :new b}])))
+                                  a         [(cond-> {:op :removed :path (conj path step) :old a} (:key (meta id)) (assoc :key (:key (meta id))))]
+                                  :else     [(cond-> {:op :added   :path (conj path step) :new b} (:key (meta id)) (assoc :key (:key (meta id))))])))
                         (distinct (concat (map first ida) (map first idb)))))))
 
 (defn pattern-syms
@@ -309,6 +314,16 @@
         [[best-id synth]])
       ids)))
 
+(defn- pair-leftovers
+  "Keyed children whose key is on one side only, paired in order with those of
+  the other side: a `cond` clause whose test was edited stays one clause, while
+  an inserted clause, having no counterpart, is an addition."
+  [ida idb]
+  (let [ka (set (map first ida)) kb (set (map first idb))
+        lone-a (remove (comp kb first) ida) lone-b (remove (comp ka first) idb)
+        renamed (zipmap (map first lone-b) (map first lone-a))]
+    [ida (map (fn [[k v]] [(get renamed k k) v]) idb)]))
+
 (defn diff
   "Changes between nodes `a` and `b` under `path`. Argument vectors pair by
   position so a renamed parameter is one change, not a removal plus an addition;
@@ -331,6 +346,7 @@
       (let [ida (if (defn-forms (head a)) (arity-ids a b) (children-ids a))
             idb (if (defn-forms (head b)) (arity-ids b a) (children-ids b))
             dstr (fn [x] (let [[_ _ s] (kids x)] (when (and s (or (= :multi-line (n/tag s)) (str/starts-with? (n/string s) "\""))) s)))
+            [ida idb] (if (= "cond" (head a)) (pair-leftovers ida idb) [ida idb])
             res (align path ida idb)
             res (if (and (defn-forms (head a)) (not= (some-> (dstr a) n/string) (some-> (dstr b) n/string)))
                   (cons {:op :comments :path (conj path ["docstring"])} res) res)]
@@ -350,7 +366,41 @@
 (defn clj? "Is this path Clojure source or EDN?" [p] (boolean (re-find #"\.(clj|cljs|cljc|edn|bb)$" p)))
 
 (defn forms [src] (remove skip? (n/children (p/parse-string-all src))))
-(defn index [src] (into {} (map (juxt top-id identity) (forms src))))
+(defn keyed
+  "`[id form]` for each top-level form, in order. Each definition of a name
+  defined more than once is told apart by its place, `(1 of 2)`, so no
+  definition hides another."
+  [src]
+  (let [fs (forms src)
+        total (frequencies (map top-id fs))]
+    (first (reduce (fn [[acc seen] f]
+                     (let [id (top-id f) k (inc (seen id 0)) m (total id)]
+                       [(conj acc [(if (= m 1) id (conj id (str "(" k " of " m ")"))) f]) (assoc seen id k)]))
+                   [[] {}] fs))))
+
+(defn index [src] (into {} (keyed src)))
+
+(defn- base-id [id] (if (and (>= (count id) 3) (re-matches #"\(\d+ of \d+\)" (str (peek id)))) (pop id) id))
+
+(defn- align-repeats
+  "`{new-id old-id}` for the forms of a name defined more than once on either
+  side: identical definitions pair first, the rest pair from the last one back,
+  since the last is the one in effect."
+  [ka kb]
+  (let [groups (fn [kv] (group-by (comp base-id first) kv))
+        ga (groups ka) gb (groups kb)]
+    (into {} (for [bid (distinct (concat (keys ga) (keys gb)))
+                   :let [olds (ga bid) news (gb bid)]
+                   :when (or (> (count olds) 1) (> (count news) 1))
+                   pair (let [same (reduce (fn [[acc used] [nk nf]]
+                                             (if-let [[ok] (first (filter (fn [[ok of]] (and (not (used ok)) (= (n/string of) (n/string nf)))) olds))]
+                                               [(assoc acc nk ok) (conj used ok)] [acc used]))
+                                           [{} #{}] news)
+                              [same used] same
+                              rest-old (reverse (remove (comp used first) olds))
+                              rest-new (reverse (remove (comp same first) news))]
+                          (concat same (map (fn [[nk] [ok]] [nk ok]) rest-new rest-old)))]
+               pair))))
 
 (defn arity-body [defn-node nargs]
   (let [bodies (filter #(= :list (n/tag %)) (kids defn-node))
@@ -412,17 +462,24 @@
 (defn paired-diff
   "Changes between two top-level forms paired by `pair-forms`. When the old
   form survives verbatim inside the new one, that is the whole story: it was
-  wrapped. Otherwise visibility, the defining operator, the name, then the body
-  by role (definitions) or by sequence (any other form)."
+  wrapped. Two maps change key by key: a map has no operator or name. Otherwise
+  visibility, the defining operator, the name, then the body by role
+  (definitions) or by sequence (any other form)."
   [a b]
   (let [a (unwrap a) b (unwrap b)
         [ha na] (kids a) [hb nb] (kids b)
         inner (some #(when (and (not= % b) (= (h a) (h %))) %) (inner-nodes b))
         defs? (and (defn-forms (head a)) (defn-forms (head b)))
         same-family? (= (str/replace (str (head a)) #"-$" "") (str/replace (str (head b)) #"-$" ""))]
-    (if inner
+    (cond
+      inner
       [{:op :wrapped :path [] :old a :new b :kept [[a inner]]}]
-     (vec (concat
+
+      (and (= :map (n/tag a)) (= :map (n/tag b)))
+      (vec (align [] (children-ids a) (children-ids b)))
+
+      :else
+      (vec (concat
           (when (not= (private? a) (private? b))
             [{:op :visibility :path [] :from (if (private? a) "private" "public") :to (if (private? b) "private" "public")}])
           (when-not same-family? [{:op :replaced :path [["head"]] :old ha :new hb}])
@@ -446,18 +503,27 @@
   `:moved` lists forms whose position among the others changed; in Clojure a
   definition must precede its callers, so a move is a semantic change."
   [path old new]
-  (let [ia (index old) ib (index new)
+  (let [ka (keyed old) kb (keyed new)
+        ia (into {} ka) ib (into {} kb)
         ids (distinct (concat (keys ia) (keys ib)))
-        was (pair-forms ia ib (filter #(not (ib %)) (keys ia)) (filter #(not (ia %)) (keys ib)))
-        paired-old (set (vals was))
-        added (into {} (for [id ids :when (and (ib id) (not (ia id)) (not (was id)))] [(second id) (ib id)]))
-        base (for [id ids :when (not (paired-old id)) :let [a (ia id) b (ib id)]]
-               (cond (and a b) {:id id :changes (cond-> (vec (diff [] (unwrap a) (unwrap b)))
-                                                  (not= (n/tag a) (n/tag b))
-                                                  (conj {:op :wrapper :path [] :old a :new b}))}
-                     (was id) {:id id :was (was id) :changes (paired-diff (ia (was id)) b)}
-                     a {:id id :changes [{:op :removed-form :old a}]}
-                     :else {:id id :changes [{:op :added-form :new b}]}))
+        rep (align-repeats ka kb)
+        repeated (set (for [kv [ka kb] [b n] (frequencies (map (comp base-id first) kv)) :when (> n 1)] b))
+        rep? (comp repeated base-id)
+        was (pair-forms ia ib (filter #(and (not (ib %)) (not (rep? %))) (keys ia)) (filter #(and (not (ia %)) (not (rep? %))) (keys ib)))
+        partner (fn [k] (if (rep? k) (rep k) (if (ia k) k (was k))))
+        paired-old (set (keep #(when (ib %) (partner %)) ids))
+        added (into {} (for [id ids :when (and (ib id) (not (partner id)))] [(second id) (ib id)]))
+        same-diff (fn [a b] (cond-> (vec (diff [] (unwrap a) (unwrap b)))
+                              (not= (n/tag a) (n/tag b))
+                              (conj {:op :wrapper :path [] :old a :new b})))
+        base (concat
+              (for [id ids :let [b (ib id)] :when b :let [o (partner id) a (some-> o ia)]]
+                (cond (= o id) {:id id :changes (same-diff a b)}
+                      (and a (rep? id)) {:id id :was o :changes (same-diff a b)}
+                      a {:id id :was o :changes (paired-diff a b)}
+                      :else {:id id :changes [{:op :added-form :new b}]}))
+              (for [id ids :let [a (ia id)] :when (and a (not (paired-old id)))]
+                {:id id :changes [{:op :removed-form :old a}]}))
         extractions (for [{:keys [id changes] :as fr} base
                           {:keys [op old new path]} changes
                           :let [fname (when (and (#{:replaced :reshaped} op) new) (first (filter added (tokens new))))
@@ -486,8 +552,8 @@
                     (if-let [e (and (= :added-form (:op (first (:changes r)))) (ext-by-fn (second id)))]
                       (assoc r :extraction e) r)) base)
         order (let [common (set (filter ib (keys ia)))
-                    before (filter common (map top-id (forms old)))
-                    after (filter common (map top-id (forms new)))
+                    before (filter common (map first ka))
+                    after (filter common (map first kb))
                     kept (set (lcs-of (vec before) (vec after)))]
                 (vec (remove kept after)))
         res (remove #(empty? (:changes %)) base)
@@ -505,11 +571,20 @@
      :moved order
      :forms (vec res)}))
 
+(defn- name-token?
+  "A symbol or a keyword: something a rename can rename. A literal such as
+  `true`, `nil`, a number or a string changes value when it is replaced."
+  [node]
+  (and (= :token (n/tag node))
+       (let [v (try (n/sexpr node) (catch Exception _ ::unreadable))]
+         (or (and (symbol? v) (not (#{"true" "false" "nil"} (n/string node)))) (keyword? v)))))
+
 (defn tok
   "The `[old new]` token pair of a token-to-token replacement, or nil. A `_`
-  parameter coming into use is not a rename."
+  parameter coming into use is not a rename, and neither is a literal replaced
+  by something else."
   [{:keys [op old new]}]
-  (when (and (= op :replaced) old new (= :token (n/tag old)) (= :token (n/tag new))
+  (when (and (= op :replaced) old new (name-token? old) (name-token? new)
              (not (str/starts-with? (n/string old) "_")))
     [(n/string old) (n/string new)]))
 
